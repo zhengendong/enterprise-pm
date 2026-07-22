@@ -1,0 +1,171 @@
+import path from 'node:path';
+
+import tailwindcss from '@tailwindcss/postcss';
+import { UnifiedViteWeappTailwindcssPlugin } from 'weapp-tailwindcss/vite';
+import { defineConfig, type UserConfigExport } from '@tarojs/cli';
+import type { PluginItem } from '@tarojs/taro/types/compile/config/project';
+import dotenv from 'dotenv';
+import devConfig from './dev';
+import prodConfig from './prod';
+import pkg from '../package.json';
+
+dotenv.config({ path: path.resolve(__dirname, '../.env.local') });
+
+
+// https://taro-docs.jd.com/docs/next/config#defineconfig-辅助函数
+export default defineConfig<'vite'>(async (merge, _env) => {
+  const outputRootMap: Record<string, string> = {
+    weapp: 'dist',
+    h5: 'dist-web',
+  };
+  const defaultOutputRoot = outputRootMap[process.env.TARO_ENV || ''] || 'dist';
+  const outputRoot = process.env.OUTPUT_ROOT?.trim() || defaultOutputRoot;
+  const isH5 = process.env.TARO_ENV === 'h5';
+
+  const buildMiniCIPluginConfig = () => {
+    const hasWeappConfig = !!process.env.TARO_APP_WEAPP_APPID;
+    if (!hasWeappConfig) {
+      return [];
+    }
+    const miniCIConfig: Record<string, any> = {
+      version: pkg.version,
+      desc: pkg.description,
+    };
+    if (hasWeappConfig) {
+      miniCIConfig.weapp = {
+        appid: process.env.TARO_APP_WEAPP_APPID,
+        privateKeyPath: '',
+      };
+    }
+    return [['@tarojs/plugin-mini-ci', miniCIConfig]] as PluginItem[];
+  };
+
+  const baseConfig: UserConfigExport<'vite'> = {
+    projectName: 'meoo-app-name',
+    alias: {
+      '@': path.resolve(__dirname, '..', 'src'),
+      '@supabase/supabase-js': isH5
+      ? '@supabase/supabase-js'
+      : 'supabase-wechat-js',
+    },
+    designWidth: 750,
+    deviceRatio: {
+      640: 2.34 / 2,
+      750: 1,
+      375: 2,
+      828: 1.81 / 2,
+    },
+    sourceRoot: 'src',
+    outputRoot,
+    plugins: ['@tarojs/plugin-generator', ...buildMiniCIPluginConfig()],
+    defineConstants: {
+      TARO_ENV: JSON.stringify(process.env.TARO_ENV),
+    },
+    copy: {
+      patterns: [],
+      options: {},
+    },
+    jsMinimizer: 'esbuild',
+    framework: 'react',
+    compiler: {
+      type: 'vite',
+      vitePlugins: [
+        {
+          name: 'postcss-config-loader-plugin',
+          config(config) {
+            // 通过 postcss 配置注册 tailwindcss 插件
+            if (typeof config.css?.postcss === 'object') {
+              config.css?.postcss.plugins?.unshift(tailwindcss());
+            }
+          },
+        },
+        {
+          name: 'hmr-config-plugin',
+          config() {
+            return;
+          },
+        },
+        ...(isH5
+          ? []
+          : [
+              UnifiedViteWeappTailwindcssPlugin({
+                rem2rpx: true,
+                cssEntries: [path.resolve(__dirname, '../src/app.css')],
+              }),
+            ]),
+      ],
+    },
+    mini: {
+      postcss: {
+        pxtransform: {
+          enable: true,
+          config: {},
+        },
+        cssModules: {
+          enable: false, // 默认为 false，如需使用 css modules 功能，则设为 true
+          config: {
+            namingPattern: 'module', // 转换模式，取值为 global/module
+            generateScopedName: '[name]__[local]___[hash:base64:5]',
+          },
+        },
+      },
+    },
+    h5: {
+      publicPath: './',
+      staticDirectory: 'static',
+      router: {
+        mode: 'hash',
+      },
+      devServer: {
+        port: 3015,
+        host: '0.0.0.0',
+        strictPort: true,
+        open: false,
+        hmr: {
+          overlay: false,
+        },
+      },
+      miniCssExtractPluginOption: {
+        ignoreOrder: true,
+        filename: 'css/[name].[hash].css',
+        chunkFilename: 'css/[name].[chunkhash].css',
+      },
+      postcss: {
+        autoprefixer: {
+          enable: true,
+          config: {},
+        },
+        pxtransform: {
+          enable: true,
+          config: {
+            platform: 'h5',
+          },
+        },
+        cssModules: {
+          enable: false, // 默认为 false，如需使用 css modules 功能，则设为 true
+          config: {
+            namingPattern: 'module', // 转换模式，取值为 global/module
+            generateScopedName: '[name]__[local]___[hash:base64:5]',
+          },
+        },
+      },
+    },
+    rn: {
+      appName: 'meoo-app-name',
+      postcss: {
+        cssModules: {
+          enable: false, // 默认为 false，如需使用 css modules 功能，则设为 true
+        },
+      },
+    },
+  };
+
+  process.env.BROWSERSLIST_ENV = process.env.NODE_ENV;
+
+  if (process.env.NODE_ENV === 'development') {
+    // 本地开发构建配置（不混淆压缩）
+    return merge({}, baseConfig, devConfig);
+  }
+  // 生产构建配置（默认开启压缩混淆等）
+  return merge({}, baseConfig, prodConfig);
+});
